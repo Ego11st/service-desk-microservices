@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: Service Desk
+    orgId: 1
+    folder: Service Desk
+    type: file
+    disableDeletion: true
+    editable: false
+    options:
+      path: /var/lib/grafana/dashboards

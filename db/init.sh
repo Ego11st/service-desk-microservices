@@ -7,3 +7,4 @@ CREATE ROLE replicator REPLICATION LOGIN PASSWORD :'repl_password';
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 SQL
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f /schema/schema.sql
+sh /monitor.sh

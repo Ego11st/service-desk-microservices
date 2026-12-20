@@ -1,0 +1,4 @@
+# Actual TCP source addresses; do not trust forwarded headers.
+127.0.0.1/32
+172.30.50.1/32
+192.168.65.1/32

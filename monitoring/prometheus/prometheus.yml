@@ -1,0 +1,82 @@
+global:
+  scrape_interval: 10s
+  scrape_timeout: 8s
+  evaluation_interval: 10s
+
+scrape_configs:
+  - job_name: api
+    static_configs:
+      - targets: ['firewall-api:9100']
+        labels: {instance: api}
+      - targets: ['firewall-api2:9100']
+        labels: {instance: api2}
+
+  - job_name: worker
+    static_configs:
+      - targets: ['firewall-worker:9100']
+        labels: {instance: worker}
+
+  - job_name: firewall
+    metrics_path: /metrics.txt
+    fallback_scrape_protocol: PrometheusText0.0.4
+    static_configs:
+      - targets: ['firewall-api:9101']
+        labels: {instance: firewall-api}
+      - targets: ['firewall-api2:9101']
+        labels: {instance: firewall-api2}
+      - targets: ['firewall-worker:9101']
+        labels: {instance: firewall-worker}
+
+  - job_name: infrastructure
+    static_configs:
+      - targets: ['metrics-collector:9180']
+        labels: {instance: db}
+      - targets: ['metrics-collector:9180']
+        labels: {instance: db-standby}
+      - targets: ['metrics-collector:9180']
+        labels: {instance: redis}
+      - targets: ['metrics-collector:9180']
+        labels: {instance: nats1}
+      - targets: ['metrics-collector:9180']
+        labels: {instance: nats2}
+      - targets: ['metrics-collector:9180']
+        labels: {instance: nats3}
+      - targets: ['metrics-collector:9180']
+        labels: {instance: frontend}
+    relabel_configs:
+      - source_labels: [instance]
+        target_label: __metrics_path__
+        replacement: /metrics/${1}
+
+  - job_name: collector
+    metrics_path: /metrics/self
+    static_configs:
+      - targets: ['metrics-collector:9180']
+        labels: {instance: metrics-collector}
+
+  - job_name: haproxy
+    static_configs:
+      - targets: ['haproxy:8404']
+        labels: {instance: haproxy}
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ['127.0.0.1:9090']
+        labels: {instance: prometheus}
+
+  - job_name: grafana
+    static_configs:
+      - targets: ['grafana:3000']
+        labels: {instance: grafana}
+
+  # T08 registers the chosen platform's real private Prometheus endpoint here.
+  - job_name: security
+    file_sd_configs:
+      - files: [/etc/prometheus/security-targets.json]
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [metrics_path]
+        regex: '(/.+)'
+        target_label: __metrics_path__
+      - action: labeldrop
+        regex: metrics_path

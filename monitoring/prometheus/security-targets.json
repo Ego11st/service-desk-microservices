@@ -1,0 +1,6 @@
+[
+  {"targets": ["security-agent:9181"], "labels": {"instance": "elasticsearch", "metrics_path": "/metrics/elasticsearch"}},
+  {"targets": ["security-agent:9181"], "labels": {"instance": "logstash", "metrics_path": "/metrics/logstash"}},
+  {"targets": ["security-agent:9181"], "labels": {"instance": "kibana", "metrics_path": "/metrics/kibana"}},
+  {"targets": ["security-agent:9181"], "labels": {"instance": "security-agent", "metrics_path": "/metrics/self"}}
+]

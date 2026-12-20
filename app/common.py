@@ -8,6 +8,7 @@ import nats
 
 STREAM = "TICKETS"
 SUBJECT = "tickets.created"
+CONSUMER = "notifications-worker"
 
 
 def db_host():
@@ -15,13 +16,24 @@ def db_host():
     return path.read_text().strip() if path.exists() else os.getenv("DB_HOST", "db")
 
 
-def db():
-    return psycopg.connect(
-        host=db_host(), port=int(os.getenv("DB_PORT", "5432")),
+def db_options():
+    host = db_host()
+    if host == "pending":
+        raise psycopg.OperationalError("Database failover in progress")
+    return dict(
+        host=host, port=int(os.getenv("DB_PORT", "5432")),
         dbname=os.getenv("DB_NAME", "desk"), user=os.getenv("DB_USER", "app"),
         password=os.environ["DB_PASSWORD"], connect_timeout=3,
         options="-c statement_timeout=5000", row_factory=dict_row,
     )
+
+
+def db():
+    return psycopg.connect(**db_options())
+
+
+async def async_db():
+    return await psycopg.AsyncConnection.connect(**db_options())
 
 
 async def broker():

@@ -4,21 +4,214 @@
 <style>
 :root{font-family:Inter,Arial,sans-serif;color:#182334;background:#f3f5f8}*{box-sizing:border-box}body{margin:0}header{background:#172c44;color:white;padding:24px max(30px,calc((100% - 1180px)/2))}header p{color:#c6d6e6;margin:8px 0 0}h1{margin:0;font-size:30px}main{max-width:1240px;margin:28px auto;padding:0 30px}h2{font-size:21px;margin:0 0 18px}section{background:white;border:1px solid #dde3ea;padding:24px;margin-bottom:22px;border-radius:10px}form{display:flex;gap:12px}input{padding:12px;font:inherit;border:1px solid #b7c5d5;border-radius:5px;flex:1}button{border:0;background:#2467bc;color:white;padding:11px 16px;border-radius:5px;font:inherit;cursor:pointer}button.secondary{background:#eef3fa;color:#244d7b}button.danger{background:#faebeb;color:#9c3434}table{border-collapse:collapse;width:100%;margin-top:18px}th,td{text-align:left;padding:14px 8px;border-bottom:1px solid #e5eaf0}th{font-size:13px;color:#66758a}td:nth-child(3){white-space:nowrap}td button{font-size:13px;margin-right:5px;padding:7px 10px}.row{display:flex;align-items:center;justify-content:space-between;gap:10px}.tag{font-size:13px;color:#506b8d;background:#edf3fb;padding:7px 10px;border-radius:4px}#error{color:#ae2737;min-height:18px}#notifications{font-size:15px;line-height:1.8;padding-left:20px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}.stat{border-top:3px solid #3479c9;padding:14px 0;min-width:0}.stat strong{font-size:16px;display:block;margin-bottom:8px}.stat pre{font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;color:#4d6077}.note{font-size:13px;color:#65748a;margin-top:12px}#empty{color:#69788d;padding:12px 0}@media(max-width:700px){.grid{grid-template-columns:1fr}form{flex-direction:column}td{font-size:13px}main{padding:0 12px}}
 </style>
+<style>
+[hidden]{display:none!important}input[type=checkbox]{flex:none}select{font:inherit;padding:9px;border:1px solid #b7c5d5;border-radius:5px;background:white}input[type=password]{min-width:120px}.account-form{flex-wrap:wrap;margin-bottom:12px}.account-form input{min-width:145px}.account-table{overflow:auto}.account-table input[type=password]{width:170px}.status-line{display:flex;align-items:center;gap:12px;margin-bottom:18px}.status-line span{flex:1}.status-line button{white-space:nowrap}button:disabled{opacity:.6;cursor:default}
+</style>
 <header><h1>Диспетчер заявок</h1><p>Регистрация обращений и асинхронная обработка уведомлений</p></header>
 <main><p id="error" role="alert"></p>
-<section><div class="row"><h2>Заявки</h2><span id="cache" class="tag">Источник данных</span></div>
-<form id="create"><input id="title" placeholder="Например, восстановить доступ к сервису" maxlength="200" required><button>Создать заявку</button><button type="button" class="secondary" id="refresh">Обновить</button></form>
+<section id="login-panel"><h2>Вход в систему</h2>
+<form id="login" class="account-form">
+<input id="username" aria-label="Имя пользователя" placeholder="Имя пользователя" autocomplete="username" pattern="[a-z0-9][a-z0-9_.\-]{2,63}" required>
+<input id="password" aria-label="Пароль" type="password" placeholder="Пароль" autocomplete="current-password" maxlength="128" required>
+<button id="login-button">Войти</button></form></section>
+<div id="workspace" hidden>
+<div class="status-line"><span id="identity"></span><button class="secondary" id="logout">Выйти</button></div>
+<section><div class="row"><h2>Заявки</h2><span id="cache" class="tag">Источник данных</span><button class="secondary" id="refresh">Обновить</button></div>
+<form id="create" hidden><input id="title" placeholder="Например, восстановить доступ к сервису" maxlength="200" required><button>Создать заявку</button></form>
 <table><thead><tr><th>НОМЕР</th><th>ОБРАЩЕНИЕ</th><th>СТАТУС</th><th>ДЕЙСТВИЯ</th></tr></thead><tbody id="tickets"></tbody></table><div id="empty"></div>
-<p class="note">Список: Redis с TTL 30 секунд. После изменения данных версия ключа увеличивается.</p></section>
+<p class="note">Список: Redis с TTL 30 секунд. При изменении заявок PostgreSQL создаёт новое поколение кеша.</p></section>
 <section><div class="row"><h2>Уведомления обработчика</h2><button class="secondary" id="events">Обновить уведомления</button></div><ol id="notifications"></ol><p class="note">API сохраняет событие в outbox. После подтверждения JetStream обработчик записывает уведомление в PostgreSQL и отправляет ACK.</p></section>
-<section><div class="row"><h2>Состояние компонентов</h2><button class="secondary" id="diagnostics">Проверить</button></div><div class="grid"><div class="stat"><strong>PostgreSQL</strong><pre id="db-state">Проверка…</pre></div><div class="stat"><strong>Redis</strong><pre id="cache-state">Проверка…</pre></div><div class="stat"><strong>NATS JetStream</strong><pre id="broker-state">Проверка…</pre></div></div></section></main>
+<section id="diagnostics-panel" hidden><div class="row"><h2>Состояние компонентов</h2><button class="secondary" id="diagnostics">Проверить</button></div><div class="grid"><div class="stat"><strong>PostgreSQL</strong><pre id="db-state">Проверка…</pre></div><div class="stat"><strong>Redis</strong><pre id="cache-state">Проверка…</pre></div><div class="stat"><strong>NATS JetStream</strong><pre id="broker-state">Проверка…</pre></div></div></section>
+<section id="users-panel" hidden><div class="row"><h2>Управление пользователями</h2><button class="secondary" id="users-refresh">Обновить</button></div>
+<form id="user-create" class="account-form">
+<input id="new-user" aria-label="Имя нового пользователя" placeholder="Имя пользователя" pattern="[a-z0-9][a-z0-9_.\-]{2,63}" autocomplete="off" required>
+<input id="new-password" aria-label="Пароль нового пользователя" type="password" placeholder="Пароль, от 12 символов" minlength="12" maxlength="128" autocomplete="new-password" required>
+<select id="new-role" aria-label="Роль"><option value="viewer">Наблюдатель</option><option value="operator">Оператор</option><option value="admin">Администратор</option></select>
+<button>Создать пользователя</button></form>
+<div class="account-table"><table><thead><tr><th>ПОЛЬЗОВАТЕЛЬ</th><th>РОЛЬ</th><th>ДОСТУП</th><th>НОВЫЙ ПАРОЛЬ</th><th>ДЕЙСТВИЯ</th></tr></thead><tbody id="users"></tbody></table></div>
+<p class="note">Изменение роли, состояния доступа или пароля прекращает действующие сеансы выбранного пользователя.</p></section>
+</div></main>
 <script>
-const el=id=>document.getElementById(id);
-async function request(path,method='GET',body){const r=await fetch('/api/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});if(!r.ok)throw Error('HTTP '+r.status+': '+await r.text());return r;}
-async function guard(fn){el('error').textContent='';try{await fn()}catch(e){el('error').textContent=e.message}}
-function cell(tr,text){const td=document.createElement('td');td.textContent=text;tr.appendChild(td);return td;}
-async function load(){const r=await request('tickets');el('cache').textContent='X-Cache: '+r.headers.get('X-Cache');const rows=await r.json();el('tickets').replaceChildren();el('empty').textContent=rows.length?'':'Заявок пока нет';for(const t of rows){const tr=document.createElement('tr');cell(tr,'#'+t.id);cell(tr,t.title);cell(tr,t.status==='open'?'Открыта':'Закрыта');const actions=cell(tr,'');for(const [text,cls,fn] of [['Изменить','secondary',async()=>{const title=prompt('Тема заявки',t.title);if(title!==null){await request('tickets/'+t.id,'PUT',{title,status:t.status});await load()}}],[t.status==='open'?'Закрыть':'Открыть','secondary',async()=>{await request('tickets/'+t.id,'PUT',{title:t.title,status:t.status==='open'?'closed':'open'});await load()}],['Удалить','danger',async()=>{await request('tickets/'+t.id,'DELETE');await load()}]]){const b=document.createElement('button');b.textContent=text;b.className=cls;b.onclick=()=>guard(fn);actions.appendChild(b)}el('tickets').appendChild(tr)}}
-async function events(){const rows=await(await request('notifications')).json();el('notifications').replaceChildren();for(const n of rows){const li=document.createElement('li');li.textContent='#'+n.ticket_id+' · '+n.message;el('notifications').appendChild(li)}}
-async function diagnostics(){const d=await(await request('diagnostics')).json();for(const [key,id] of [['database','db-state'],['cache','cache-state'],['broker','broker-state']])el(id).textContent=JSON.stringify(d[key],null,2)}
-el('create').onsubmit=e=>{e.preventDefault();guard(async()=>{await request('tickets','POST',{title:el('title').value,status:'open'});el('title').value='';await load();setTimeout(()=>guard(events),1500)})};el('refresh').onclick=()=>guard(load);el('events').onclick=()=>guard(events);el('diagnostics').onclick=()=>guard(diagnostics);guard(async()=>{await load();await events();await diagnostics()});
+const el = id => document.getElementById(id);
+const roleNames = {viewer:'Наблюдатель', operator:'Оператор', admin:'Администратор'};
+let token = null;
+let user = null;
+const can = permission => user?.permissions.includes(permission);
+
+function clearSession() {
+    token = null;
+    user = null;
+    el('workspace').hidden = true;
+    el('login-panel').hidden = false;
+    for (const id of ['tickets','notifications','users','identity','db-state','cache-state','broker-state','empty']) {
+        el(id).replaceChildren();
+    }
+    el('password').value = '';
+    el('new-password').value = '';
+    el('new-user').value = '';
+    el('title').value = '';
+    el('cache').textContent = 'Источник данных';
+}
+async function request(path, method='GET', body) {
+    const sentToken = token;
+    const headers = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (sentToken) headers.Authorization = 'Bearer ' + sentToken;
+    const r = await fetch('/api/' + path, {method, headers, cache:'no-store',
+        body:body === undefined ? undefined : JSON.stringify(body)});
+    const data = r.status === 204 ? null : await r.json().catch(() => null);
+    if (sentToken !== token) throw Error('Сеанс изменён');
+    if (r.status === 401 && sentToken) {
+        clearSession();
+        throw Error('Сеанс завершён. Войдите снова.');
+    }
+    if (r.status === 429 && r.headers.get('X-WAF-Rule') === 'rate-limit') {
+        throw Error('Лимит 10 запросов в минуту. Подождите 61 секунду и обновите данные.');
+    }
+    if (!r.ok) {
+        const detail = data?.detail;
+        throw Error('HTTP ' + r.status + ': ' + (typeof detail === 'string' ? detail : 'Проверьте введённые данные'));
+    }
+    return {data, headers:r.headers};
+}
+async function guard(fn) {
+    el('error').textContent = '';
+    try { await fn(); } catch (e) { el('error').textContent = e.message; }
+}
+function cell(tr, text='') {
+    const td = document.createElement('td');
+    td.textContent = text;
+    tr.appendChild(td);
+    return td;
+}
+function action(parent, text, cls, fn) {
+    const button = document.createElement('button');
+    button.textContent = text;
+    button.className = cls;
+    button.onclick = () => guard(fn);
+    parent.appendChild(button);
+}
+async function load() {
+    const r = await request('tickets');
+    el('cache').textContent = 'X-Cache: ' + r.headers.get('X-Cache');
+    const rows = r.data;
+    el('tickets').replaceChildren();
+    el('empty').textContent = rows.length ? '' : 'Заявок пока нет';
+    for (const t of rows) {
+        const tr = document.createElement('tr');
+        cell(tr, '#' + t.id); cell(tr, t.title); cell(tr, t.status === 'open' ? 'Открыта' : 'Закрыта');
+        const actions = cell(tr);
+        if (can('tickets:update')) {
+            action(actions, 'Изменить', 'secondary', async () => {
+                const title = prompt('Тема заявки', t.title);
+                if (title !== null) {
+                    await request('tickets/' + t.id, 'PUT', {title,status:t.status}); await load();
+                }
+            });
+            action(actions, t.status === 'open' ? 'Закрыть' : 'Открыть', 'secondary', async () => {
+                await request('tickets/' + t.id, 'PUT', {title:t.title,status:t.status === 'open' ? 'closed' : 'open'});
+                await load();
+            });
+        }
+        if (can('tickets:delete')) action(actions, 'Удалить', 'danger', async () => {
+            if (confirm('Удалить заявку #' + t.id + '?')) {
+                await request('tickets/' + t.id, 'DELETE'); await load();
+            }
+        });
+        el('tickets').appendChild(tr);
+    }
+}
+async function events() {
+    const rows = (await request('notifications')).data;
+    el('notifications').replaceChildren();
+    for (const n of rows) {
+        const li = document.createElement('li');
+        li.textContent = '#' + n.ticket_id + ' · ' + n.message;
+        el('notifications').appendChild(li);
+    }
+}
+async function diagnostics() {
+    const d = (await request('diagnostics')).data;
+    for (const [key,id] of [['database','db-state'],['cache','cache-state'],['broker','broker-state']]) {
+        el(id).textContent = JSON.stringify(d[key], null, 2);
+    }
+}
+async function users() {
+    const rows = (await request('users')).data;
+    el('users').replaceChildren();
+    for (const account of rows) {
+        const tr = document.createElement('tr');
+        cell(tr, account.username);
+        const role = el('new-role').cloneNode(true);
+        role.removeAttribute('id'); role.value = account.role;
+        role.setAttribute('aria-label', 'Роль ' + account.username);
+        cell(tr).appendChild(role);
+        const active = document.createElement('input');
+        active.type = 'checkbox'; active.checked = account.active;
+        active.setAttribute('aria-label', 'Доступ ' + account.username);
+        cell(tr).appendChild(active);
+        const password = document.createElement('input');
+        password.type = 'password'; password.autocomplete = 'new-password'; password.maxLength = 128;
+        password.placeholder = 'Без изменений'; password.setAttribute('aria-label', 'Новый пароль ' + account.username);
+        cell(tr).appendChild(password);
+        action(cell(tr), 'Сохранить', 'secondary', async () => {
+            if (password.value && password.value.length < 12) throw Error('Пароль должен содержать не менее 12 символов');
+            const body = {role:role.value, active:active.checked};
+            if (password.value) body.password = password.value;
+            const selfChanged = account.id === user.id && (body.role !== account.role || body.active !== account.active || body.password);
+            try { await request('users/' + account.id, 'PUT', body); }
+            finally { password.value = ''; }
+            if (selfChanged) { clearSession(); el('error').textContent = 'Права или пароль изменены. Войдите снова.'; }
+            else await users();
+        });
+        el('users').appendChild(tr);
+    }
+}
+el('login').onsubmit = e => {
+    e.preventDefault();
+    if (el('login-button').disabled) return;
+    guard(async () => {
+        el('login-button').disabled = true;
+        try {
+            const result = (await request('auth/login','POST', {username:el('username').value,password:el('password').value})).data;
+            token = result.access_token;
+            user = result.user;
+            el('login-panel').hidden = true;
+            el('workspace').hidden = false;
+            el('identity').textContent = user.username + ' · ' + roleNames[user.role];
+            el('create').hidden = !can('tickets:create');
+            el('diagnostics-panel').hidden = !can('diagnostics:read');
+            el('users-panel').hidden = !can('users:manage');
+            await load(); await events();
+            if (can('diagnostics:read')) await diagnostics();
+            if (can('users:manage')) await users();
+        } finally { el('password').value = ''; el('login-button').disabled = false; }
+    });
+};
+el('logout').onclick = () => guard(async () => {
+    const currentToken = token;
+    await request('auth/logout', 'POST');
+    if (token === currentToken) clearSession();
+});
+el('create').onsubmit = e => {
+    e.preventDefault();
+    guard(async () => {
+        await request('tickets','POST',{title:el('title').value,status:'open'});
+        el('title').value = ''; await load();
+        const currentToken = token;
+        setTimeout(() => { if (token && token === currentToken) guard(events); },1500);
+    });
+};
+el('user-create').onsubmit = e => {
+    e.preventDefault();
+    guard(async () => {
+        try { await request('users','POST',{username:el('new-user').value,password:el('new-password').value,role:el('new-role').value}); }
+        finally { el('new-password').value = ''; }
+        el('new-user').value = ''; await users();
+    });
+};
+el('refresh').onclick = () => guard(load);
+el('events').onclick = () => guard(events);
+el('diagnostics').onclick = () => guard(diagnostics);
+el('users-refresh').onclick = () => guard(users);
 </script></html>

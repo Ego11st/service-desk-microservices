@@ -1,6 +1,11 @@
 name: rk1-desk
 
+x-journal: &journal
+  driver: json-file
+  options: {max-size: "5m", max-file: "3"}
+
 x-app: &app
+  logging: *journal
   build: ./app
   init: true
   restart: unless-stopped
@@ -17,38 +22,84 @@ x-app: &app
     NATS_TOKEN: ${NATS_TOKEN:?Run bash scripts/init-env.sh}
     NATS_REPLICAS: "3"
 
+x-firewall: &firewall
+  logging: *journal
+  build: ./firewall
+  restart: unless-stopped
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN]
+  security_opt: [no-new-privileges:true]
+  healthcheck:
+    test: [CMD-SHELL, "iptables -S INPUT | grep -qx -- '-P INPUT DROP' && iptables -S OUTPUT | grep -qx -- '-P OUTPUT DROP' && test -f /tmp/ready"]
+    interval: 2s
+    timeout: 2s
+    retries: 20
+
 services:
+  haproxy:
+    logging: *journal
+    image: haproxy:3.0-alpine
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    ports: ["127.0.0.1:8080:8443", "127.0.0.1:3000:8444", "127.0.0.1:15601:8445"]
+    networks:
+      ingress: {ipv4_address: 172.30.50.10, gw_priority: 1}
+      edge: {ipv4_address: 172.30.10.5}
+      monitoring: {ipv4_address: 172.30.60.10}
+    volumes:
+      - ./haproxy:/usr/local/etc/haproxy:ro
+      - ./pki/serving:/run/tls:ro
+    depends_on:
+      frontend: {condition: service_started}
+      api: {condition: service_healthy}
+      api2: {condition: service_healthy}
+
   frontend:
+    logging: *journal
     build: ./frontend
     restart: unless-stopped
-    ports: [127.0.0.1:8080:80]
     networks:
       edge: {ipv4_address: 172.30.10.10}
-    depends_on:
-      api: {condition: service_healthy}
-      firewall-api: {condition: service_healthy}
 
-  api:
+  api: &api
     <<: *app
     environment:
       <<: *app-env
       SERVICE_NAME: api
-    networks:
-      edge: {ipv4_address: 172.30.10.20}
-      data: {ipv4_address: 172.30.20.20}
-      cache: {ipv4_address: 172.30.30.20}
-      messaging: {ipv4_address: 172.30.40.20}
+      METRICS_ADDR: 172.30.60.30
+      FORWARDED_ALLOW_IPS: 172.30.10.5
+    network_mode: service:firewall-api
     depends_on:
+      firewall-api: {condition: service_healthy}
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
       nats1: {condition: service_healthy}
       nats2: {condition: service_healthy}
       nats3: {condition: service_healthy}
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/live', timeout=2)"]
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=6)"]
       interval: 5s
-      timeout: 3s
+      timeout: 7s
       retries: 20
+
+  api2:
+    <<: *api
+    environment:
+      <<: *app-env
+      SERVICE_NAME: api2
+      METRICS_ADDR: 172.30.60.31
+      FORWARDED_ALLOW_IPS: 172.30.10.5
+    network_mode: service:firewall-api2
+    depends_on:
+      firewall-api2: {condition: service_healthy}
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      nats1: {condition: service_healthy}
+      nats2: {condition: service_healthy}
+      nats3: {condition: service_healthy}
 
   worker:
     <<: *app
@@ -56,44 +107,52 @@ services:
     environment:
       <<: *app-env
       SERVICE_NAME: worker
-    networks:
-      data: {ipv4_address: 172.30.20.21}
-      messaging: {ipv4_address: 172.30.40.21}
+      METRICS_ADDR: 172.30.60.32
+    network_mode: service:firewall-worker
     depends_on:
+      firewall-worker: {condition: service_healthy}
       db: {condition: service_healthy}
       api: {condition: service_healthy}
 
   db:
+    logging: *journal
     image: postgres:16-alpine
     restart: "no"
+    entrypoint: [sh, /primary.sh]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: desk
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run bash scripts/init-env.sh}
       APP_PASSWORD: ${APP_PASSWORD:?Run bash scripts/init-env.sh}
       REPL_PASSWORD: ${REPL_PASSWORD:?Run bash scripts/init-env.sh}
+      MONITOR_PASSWORD: ${MONITOR_PASSWORD:?Run bash scripts/init-env.sh}
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
     command: [postgres, -c, wal_level=replica, -c, max_wal_senders=10, -c, wal_keep_size=128MB, -c, hba_file=/etc/postgresql/pg_hba.conf]
     networks:
       data: {ipv4_address: 172.30.20.10}
     volumes:
       - db-data:/var/lib/postgresql/data
+      - ./runtime:/runtime:ro
+      - ./db/primary.sh:/primary.sh:ro
       - ./db/init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+      - ./db/monitor.sh:/monitor.sh:ro
       - ./db/schema.sql:/schema/schema.sql:ro
       - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     healthcheck:
-      test: [CMD-SHELL, "pg_isready -U postgres -d desk"]
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -p 5432 && psql -X -U postgres -d desk -Atc 'SELECT NOT pg_is_in_recovery()' | grep -qx t"]
       interval: 3s
       timeout: 3s
       retries: 30
 
   db-standby:
+    logging: *journal
     image: postgres:16-alpine
     user: postgres
     restart: "no"
     environment:
       PGDATA: /var/lib/postgresql/data/standby
       PGPASSWORD: ${REPL_PASSWORD:?Run bash scripts/init-env.sh}
+      MONITOR_PASSWORD: ${MONITOR_PASSWORD:?Run bash scripts/init-env.sh}
     entrypoint: [sh, /standby.sh]
     networks:
       data: {ipv4_address: 172.30.20.11}
@@ -101,15 +160,18 @@ services:
       db: {condition: service_healthy}
     volumes:
       - standby-data:/var/lib/postgresql/data
+      - ./runtime:/runtime:ro
       - ./db/standby.sh:/standby.sh:ro
+      - ./db/monitor.sh:/monitor.sh:ro
       - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     healthcheck:
-      test: [CMD-SHELL, "pg_isready -U postgres -d desk"]
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -p 5432 && psql -X -U postgres -d desk -Atc 'SELECT 1' | grep -qx 1"]
       interval: 3s
       timeout: 3s
       retries: 40
 
   redis:
+    logging: *journal
     image: redis:7-alpine
     restart: unless-stopped
     environment:
@@ -124,6 +186,7 @@ services:
       retries: 20
 
   nats1:
+    logging: *journal
     image: nats:2.11-alpine
     restart: "no"
     command: [-c, /etc/nats/nats.conf]
@@ -138,6 +201,7 @@ services:
       retries: 30
 
   nats2:
+    logging: *journal
     image: nats:2.11-alpine
     restart: "no"
     command: [-c, /etc/nats/nats.conf]
@@ -148,6 +212,7 @@ services:
     healthcheck: *nats-health
 
   nats3:
+    logging: *journal
     image: nats:2.11-alpine
     restart: "no"
     command: [-c, /etc/nats/nats.conf]
@@ -158,43 +223,273 @@ services:
     healthcheck: *nats-health
 
   firewall-api:
-    build: ./firewall
-    restart: unless-stopped
-    network_mode: service:api
-    cap_drop: [ALL]
-    cap_add: [NET_ADMIN]
-    environment: {ROLE: api}
-    healthcheck:
-      test: [CMD, test, -f, /tmp/ready]
-      interval: 2s
-      timeout: 2s
-      retries: 20
+    <<: *firewall
+    environment: {ROLE: api, EDGE_IP: 172.30.10.20, MONITOR_IP: 172.30.60.30}
+    networks:
+      edge: {ipv4_address: 172.30.10.20, aliases: [api]}
+      data: {ipv4_address: 172.30.20.20}
+      cache: {ipv4_address: 172.30.30.20}
+      messaging: {ipv4_address: 172.30.40.20}
+      monitoring: {ipv4_address: 172.30.60.30}
+
+  firewall-api2:
+    <<: *firewall
+    environment: {ROLE: api, EDGE_IP: 172.30.10.22, MONITOR_IP: 172.30.60.31}
+    networks:
+      edge: {ipv4_address: 172.30.10.22, aliases: [api2]}
+      data: {ipv4_address: 172.30.20.22}
+      cache: {ipv4_address: 172.30.30.22}
+      messaging: {ipv4_address: 172.30.40.22}
+      monitoring: {ipv4_address: 172.30.60.31}
 
   firewall-worker:
-    build: ./firewall
+    <<: *firewall
+    environment: {ROLE: worker, MONITOR_IP: 172.30.60.32}
+    networks:
+      data: {ipv4_address: 172.30.20.21}
+      messaging: {ipv4_address: 172.30.40.21}
+      monitoring: {ipv4_address: 172.30.60.32}
+
+  metrics-collector:
+    logging: *journal
+    build: ./app
+    command: [python, infra_metrics.py]
     restart: unless-stopped
-    network_mode: service:worker
+    read_only: true
+    tmpfs: [/tmp]
     cap_drop: [ALL]
-    cap_add: [NET_ADMIN]
-    environment: {ROLE: worker}
+    security_opt: [no-new-privileges:true]
+    environment:
+      MONITOR_PASSWORD: ${MONITOR_PASSWORD:?Run bash scripts/init-env.sh}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Run bash scripts/init-env.sh}
+    networks:
+      monitoring: {ipv4_address: 172.30.60.22}
+      edge: {ipv4_address: 172.30.10.40}
+      data: {ipv4_address: 172.30.20.40}
+      cache: {ipv4_address: 172.30.30.40}
+      messaging: {ipv4_address: 172.30.40.40}
     healthcheck:
-      test: [CMD, test, -f, /tmp/ready]
-      interval: 2s
-      timeout: 2s
-      retries: 20
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://172.30.60.22:9180/metrics/self', timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+
+  prometheus:
+    logging: *journal
+    image: prom/prometheus:v3.4.1
+    restart: unless-stopped
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=7d, --storage.tsdb.retention.size=512MB]
+    networks:
+      monitoring: {ipv4_address: 172.30.60.20}
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    logging: *journal
+    image: grafana/grafana:12.0.2
+    restart: unless-stopped
+    networks:
+      monitoring: {ipv4_address: 172.30.60.21}
+    environment:
+      GF_SERVER_ROOT_URL: https://localhost:3000/
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Run bash scripts/init-env.sh}
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_METRICS_ENABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  elasticsearch:
+    logging: *journal
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.3
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m
+    cpus: 1.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.autoconfiguration.enabled: "false"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      ingest.geoip.downloader.enabled: "false"
+      xpack.ml.enabled: "false"
+      node.store.allow_mmap: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Run bash scripts/init-env.sh}
+    networks:
+      security: {ipv4_address: 172.30.70.10}
+    volumes: [elasticsearch-data:/usr/share/elasticsearch/data]
+    healthcheck:
+      test: [CMD-SHELL, 'test "$$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9200/)" = 401']
+      interval: 5s
+      timeout: 4s
+      retries: 45
+
+  security-init:
+    logging: *journal
+    build: ./app
+    restart: "no"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [python, security_stack.py, init]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Run bash scripts/init-env.sh}
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?Run bash scripts/init-env.sh}
+      SECURITY_WRITER_PASSWORD: ${SECURITY_WRITER_PASSWORD:?Run bash scripts/init-env.sh}
+      SECURITY_READER_PASSWORD: ${SECURITY_READER_PASSWORD:?Run bash scripts/init-env.sh}
+      SECURITY_ANALYST_PASSWORD: ${SECURITY_ANALYST_PASSWORD:?Run bash scripts/init-env.sh}
+    networks: [security]
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+
+  logstash:
+    logging: *journal
+    image: docker.elastic.co/logstash/logstash:8.17.3
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1024m
+    cpus: 0.75
+    environment:
+      LS_JAVA_OPTS: -Xms384m -Xmx384m
+      SECURITY_WRITER_PASSWORD: ${SECURITY_WRITER_PASSWORD:?Run bash scripts/init-env.sh}
+    networks:
+      security: {ipv4_address: 172.30.70.11}
+      log-ingest: {ipv4_address: 172.30.71.10}
+    volumes:
+      - ./security/logstash/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./security/logstash/pipeline:/usr/share/logstash/pipeline:ro
+      - logstash-data:/usr/share/logstash/data
+    depends_on:
+      security-init: {condition: service_completed_successfully}
+
+  kibana:
+    logging: *journal
+    image: docker.elastic.co/kibana/kibana:8.17.3
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1280m
+    cpus: 0.75
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?Run bash scripts/init-env.sh}
+      SERVER_PUBLICBASEURL: https://localhost:15601
+      XPACK_SECURITY_SECURECOOKIES: "true"
+      XPACK_SECURITY_ENCRYPTIONKEY: ${KIBANA_SESSION_KEY:?Run bash scripts/init-env.sh}
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${KIBANA_SAVED_OBJECTS_KEY:?Run bash scripts/init-env.sh}
+      XPACK_REPORTING_ENCRYPTIONKEY: ${KIBANA_REPORTING_KEY:?Run bash scripts/init-env.sh}
+      TELEMETRY_OPTIN: "false"
+      TELEMETRY_ALLOWCHANGINGOPTINSTATUS: "false"
+      NODE_OPTIONS: --max-old-space-size=768
+    networks:
+      security: {ipv4_address: 172.30.70.12}
+      monitoring: {ipv4_address: 172.30.60.23}
+    volumes: [kibana-data:/usr/share/kibana/data]
+    depends_on:
+      security-init: {condition: service_completed_successfully}
+
+  security-ui-init:
+    logging: *journal
+    build: ./app
+    restart: "no"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [python, security_stack.py, views]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Run bash scripts/init-env.sh}
+    networks: [security]
+    depends_on:
+      kibana: {condition: service_started}
+
+  security-agent:
+    logging: *journal
+    build: ./app
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.25
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [python, security_stack.py, serve]
+    environment:
+      SECURITY_READER_PASSWORD: ${SECURITY_READER_PASSWORD:?Run bash scripts/init-env.sh}
+      SECURITY_ANALYST_PASSWORD: ${SECURITY_ANALYST_PASSWORD:?Run bash scripts/init-env.sh}
+    networks:
+      security: {ipv4_address: 172.30.70.14}
+      monitoring: {ipv4_address: 172.30.60.24}
+      log-ingest: {ipv4_address: 172.30.71.11}
+    depends_on:
+      logstash: {condition: service_started}
+      security-ui-init: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://172.30.60.24:9181/metrics/logstash', timeout=6)"]
+      interval: 10s
+      timeout: 8s
+      retries: 15
+
+  # Only launched explicitly by the local network acceptance check.
+  network-check:
+    logging: *journal
+    profiles: [network-check]
+    build: ./app
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      edge: {ipv4_address: 172.30.10.30}
+    volumes: [./pki/public:/trust:ro]
+    command: [python, --version]
 
 networks:
+  ingress:
+    enable_ipv6: false
+    ipam: {config: [{subnet: 172.30.50.0/24, gateway: 172.30.50.1}]}
   edge:
+    enable_ipv6: false
+    internal: true
     ipam: {config: [{subnet: 172.30.10.0/24}]}
   data:
+    enable_ipv6: false
     internal: true
     ipam: {config: [{subnet: 172.30.20.0/24}]}
   cache:
+    enable_ipv6: false
     internal: true
     ipam: {config: [{subnet: 172.30.30.0/24}]}
   messaging:
+    enable_ipv6: false
     internal: true
     ipam: {config: [{subnet: 172.30.40.0/24}]}
+  monitoring:
+    enable_ipv6: false
+    internal: true
+    ipam: {config: [{subnet: 172.30.60.0/24}]}
+  security:
+    enable_ipv6: false
+    internal: true
+    ipam: {config: [{subnet: 172.30.70.0/24}]}
+  log-ingest:
+    enable_ipv6: false
+    internal: true
+    ipam: {config: [{subnet: 172.30.71.0/24}]}
 
 volumes:
   db-data:
@@ -202,3 +497,8 @@ volumes:
   nats1-data:
   nats2-data:
   nats3-data:
+  prometheus-data:
+  grafana-data:
+  elasticsearch-data:
+  logstash-data:
+  kibana-data:
