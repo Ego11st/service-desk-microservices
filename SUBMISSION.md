@@ -1,8 +1,8 @@
 # Комплект исходных кодов Service Desk
 
-Архив содержит исходные файлы итогового проекта, включая изменения рабочей копии относительно репозитория предварительной версии: https://github.com/Ego11st/service-desk-microservices.
+Архив содержит исходный код итоговой версии Service Desk. Актуальная версия находится в ветке main; предварительная версия сохранена в истории коммитов: https://github.com/Ego11st/service-desk-microservices.
 
-Исходный код и конфигурация сохранены без редактирования. Для нового развёртывания используйте Docker Desktop/Engine с Linux-контейнерами, Compose, Bash, Python 3 и cryptography >= 42. Из корня проекта:
+Для нового развёртывания используйте Docker Desktop/Engine с Linux-контейнерами, Compose, Bash, Python 3 и cryptography >= 42. Из корня проекта:
 
 ```bash
 bash scripts/start.sh
